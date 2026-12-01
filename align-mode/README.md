@@ -2,8 +2,8 @@
 
 > **定位**：模型与人类的**实时对齐**机制 —— 提高准确性与人类对项目的掌握度。
 > **不是** plan mode 的优化，**不是**审批闸门，**与 plan mode 没有任何关系**。
-> 对齐版本：DSH **0.2.1-rc.5**（8 条契约逐条核实，见 §7）。
-> 当前状态：P1（场景调优）、P2（用户主改可靠性）、**返工能力**均已完成并实测。
+> 对齐版本：DSH **0.2.3-alpha.2**（16 条契约逐条核实，见 §7）。
+> 当前状态：P1（场景调优）、P2（用户主改可靠性）、**返工能力**、**第一轮可靠性修复**、**开关接口与第二轮 bug 修复**均已完成并实测。
 
 ---
 
@@ -125,6 +125,9 @@ AI 调用 align_deliver({ path, mode: 'rework', reason: '新方向是…' })
   "path": "...",
   "operation": "create | append | replace | rework",
   "outcome": "confirmed | user_edited | redirected | rework_requested | explained | unanswered | unavailable",
+  "writeState": "not_attempted | failed | committed | unknown",
+  "observationState": "emitted | failed | skipped",
+  "answerState": "answered | unanswered | unavailable | failed | cancelled",
   "message": "给模型的下一步指令（人类可读，也是渲染给模型的文本）",
   "userNote": "你的意见原文",
   "backupPath": "返工备份路径",
@@ -132,11 +135,24 @@ AI 调用 align_deliver({ path, mode: 'rework', reason: '新方向是…' })
 }
 ```
 
+三个新字段是**阶段状态**，不是一个笼统的"成功/失败"：
+
+| 字段 | 取值 | 含义 |
+|---|---|---|
+| `writeState` | `not_attempted` | 提交前就停了（读失败、策略拒绝、取消、备份失败等），磁盘未被改动 |
+| | `failed` | 后端明确拒绝或拒绝式失败（版本冲突、权限、非普通文件、非文本），磁盘未被本次写入改动 |
+| | `committed` | 后端确认写入已发布 |
+| | `unknown` | 写入过程中出现 I/O 错误，**后端无法确定是否已提交** —— 此时不声称未改动，message 要求先用原生 read 核验 |
+| `observationState` | `emitted` / `failed` / `skipped` | `skipped` 只在显式关闭 `emitObserved` 时出现；`failed` 表示**已写入但观测桥接失败**，message 给出原生 read 的恢复指引，且不会重写 |
+| `answerState` | `answered` / `unanswered` / `unavailable` / `failed` / `cancelled` | 区分"没有应答方"、"有应答方但没答"、"应答方报错"、"等待被取消"四种情况，任何一种都不当作同意 |
+
+`message` 与 `userNote` 都会出现在 `output.render` 输出的 JSON 里，所以模型看得见 —— 自由输入不会只躺在结构化字段中。
+
 程序化调用方可以按 `outcome` 分支，而不是解析散文。同时提供 `presentationMeta`（与官方 `write` 一致）供 host 侧消费者使用 —— 内置 Web 客户端不消费它，但这是官方约定，便于将来接入。
 
 ## 7. 版本对齐与未来兼容性
 
-### 7.1 已核实的契约（rc.3 与 rc.5 均成立）
+### 7.1 已核实的契约（0.2.3-alpha.2，rc.5 亦成立）
 
 只依赖**公开可校验**的契约，不 import 任何 `@deepseek-ai/*` 裸包：
 
@@ -147,41 +163,85 @@ AI 调用 align_deliver({ path, mode: 'rework', reason: '新方向是…' })
 | C3 | `parameters` 必须是受支持的 JSON Schema（object 根） |
 | C4 | `ask()`：声明 `intent` 则 `approve` 必须命中该问题自己的某个 `option.label`，否则 `BAD_INTENT` |
 | C5 | `ask()`：声明 `intent` 必须带 `detail`，否则 `BAD_INTENT` |
-| C6 | 无 answerer 时 `ask()` 抛 `NO_PROVIDER` |
+| C6 | 无 answerer 时 `ask()` 抛 `NO_PROVIDER`；`answers` 形状为 `[{id, selected, custom?}]` |
 | C7 | `systemPrompt.section` 要求 `order` 为 finite number |
 | C8 | 问答卡片把 `question.detail` 以 Markdown 渲染 |
+| C9 | `ctx.workingDirectory.ensure(agent, signal)` 返回当前绝对目录（官方 `write` 就是这样拿 cwd 的） |
+| C10 | `ctx.sandboxPolicy.resolve({session})` 返回 `{mode, workspaceRoot, sessionId?}`，正是 `writeText` 的第五参 |
+| C11 | `ctx.waterfall('fs/write-intent', target, exec, fallback)` 决定 `replaceIfVersion` / `createIfAbsent` |
+| C12 | 写入成功后官方用**写入返回的版本**发 `fs/observed`（`const { version, ...result } = outcome`），不重新 stat |
+| C13 | `writeText` 的 `replaceIfVersion` / `createIfAbsent` 由后端判定；`createIfAbsent` 走 `link()` 的 no-replace，是真原子条件创建 |
+| C14 | `ctx.fs.processPath(target)` 是展示路径接口；`targetKey` 只能由 `resolve()` 产生 |
 
 ### 7.2 升级回归：一条命令
 
 ```bash
 node align-mode/_test/compat-probe.mjs
+node align-mode/_test/compat-probe.mjs --asar <app.asar 的绝对路径>
 ```
 
-它**直接从当前 app.asar 读取实现**并逐条断言上表契约。rc.5 实测：8/8 成立。退出码非 0 时指出破裂位置。
+它**直接从当前 app.asar 读取实现**并逐条断言上表契约。0.2.3-alpha.2 实测：16/16 成立（rc.5 时同样 16/16）。不传 `--asar` 时自动在 `%LOCALAPPDATA%\Programs` 下按 `deepseek*harness` 找安装目录（目录名在不同机器上是空格名或连字符名，所以不写死）。退出码非 0 时指出破裂位置。
 
-**每次升级后的标准动作**：跑探针 → 跑离线单测（52 项）→ 跑一次真实端到端。
+探针先做 C0：按 ASAR 正式头部布局读索引，用 asar 自带的 SHA256 `integrity` 逐条反证「起点 + 偏移 + 尺寸」口径正确（12 条样本全命中才算可信），再把所有条目的 `dataStart + offset + size` 与文件长度交叉校验 —— 只匹配字符串不够。**这条 C0 是 2026-12-01 补的**：原实现把数据区起点写成 `16 + JSON 长度`（正确是 `8 + head[4..7]`），每次读取都前移 3 字节，升级到 0.2.3-alpha.2 后表现为 C2/C5 假失败。
 
-## 8. 配置
+**每次升级后的标准动作**：跑探针 → 跑离线回归（`fs-contract` / `fs-concurrency` / `reliability`）→ 跑一次真实装配（`dsh-integration.mjs`）→ 有凭据时再跑一次真实模型。
 
-| 字段 | 默认 | 说明 |
-|---|---|---|
-| `toolName` | `align_deliver` | 工具名（模型可见） |
-| `teachScenario` | `true` | 是否写入使用场景段落 |
-| `scenarioText` | `''` | 覆盖默认场景文本，便于按项目调整 |
-| `maxPreviewChars` | `16000` | 卡片展示内容上限 |
-| `echoAfterEditChars` | `0` | 「我改过了」时附带当前内容节选；**0 = 让它自己 read**（当前选择） |
-| `backupOnRework` | `true` | 返工前自动备份 |
-| `backupDir` | `''` | 备份目录；留空 = 与目标同目录 |
-| `logPath` | `''` | 调试日志 |
+## 8. 配置开关（全部可选，写错也不会崩）
+
+写在 profile 的 `cordis.patch.yml` 里该插件行的 `config:` 下，改完重启 DSH 生效：
+
+```yaml
+- id: align-mode
+  config:
+    offerRework: true
+    backupOnRework: true
+    maxTrackedFiles: 256
+```
+
+| 开关 | 默认 | 作用 | 取值 |
+|---|---|---|---|
+| `enabled` | `true` | 总开关。`false` = 插件行仍在装配树里，但不注册工具、不注入场景段落 | boolean |
+| `toolName` | `align_deliver` | 工具名（模型可见） | 小写字母开头、`[a-z0-9_]`、2–64 字符；不能是保留名 `run_code` |
+| `teachScenario` | `true` | 是否写入「什么时候用它」的场景段落 | boolean |
+| `scenarioText` | `''` | 覆盖默认场景文本，便于按项目调整 | string |
+| `maxPreviewChars` | `16000` | 卡片里展示的内容上限 | 整数 0–1000000 |
+| `echoAfterEditChars` | `0` | 「我改过了」时附带多少字符的当前内容；**0 = 让它自己 read** | 整数 0–1000000 |
+| `backupOnRework` | `true` | 返工前是否备份原内容（关闭后卡片会明说"不会保留副本"） | boolean |
+| `backupDir` | `''` | 备份目录；留空 = 与目标文件同目录 | string |
+| `emitObserved` | `true` | 写入后是否补发 `fs/observed`（关闭会让随后的原生 `edit` 失败，见 §12.3） | boolean |
+| `logPath` | `''` | 调试日志；**留空 = 完全不写盘** | string |
+| `offerRework` | `true` | 交付卡片里是否提供「方向不对，推倒重来」 | boolean |
+| `offerExplain` | `true` | 交付卡片里是否提供「先解释一下」 | boolean |
+| `requireResolvedCwd` | `true` | 相对路径解析不出工作目录时**拒绝写入**（而不是悄悄落到别的目录） | boolean |
+| `maxTrackedFiles` | `512` | 记着"上次交付了什么"的文件数上限，超出丢最旧的 | 整数 1–100000 |
+
+**配置写错会怎样（这是开关接口的重点）**：
+
+- 类型不符（`backupOnRework: "false"` 这种字符串）、越界（`maxTrackedFiles: 0`）、保留名（`toolName: run_code`）、未知键（拼错的开关）**都不会让插件崩**：逐条记录下来，按默认值继续跑。
+- 诊断有三个出口：① 场景段落末尾一行 `> ⚠️ align_deliver 的配置有 N 处问题…`（模型能看到）；② 设了 `logPath` 时写 `[align] config issue: …`；③ 同一份日志里的 `[align] effective config: {...}` 会打印**实际生效**的整份配置。
+- `enabled: false` 的日志是 `[align] disabled by config (enabled=false); nothing registered`——用它就能判断"到底关没关掉"。
+
 
 ## 9. 验证方式（四层）
 
 | 层 | 手段 | 现状 |
 |---|---|---|
-| L1 | `node --check` | ✅ |
-| L2 | 离线单测（mock ctx 驱动 execute 与卡片构造） | ✅ **52 项全通过** |
-| L3 | 真实进程 + 自动 answerer（`--patch` 叠加 headless） | ✅ 交付 / 用户主改 / 返工 三条流程通过 |
-| L4 | 你在 GUI 里实际点 | ⏳ 待安装 |
+| L1 | `node --check ./align-mode/plugin.mjs` | ✅ 通过 |
+| L2 | 离线回归合计 **393 项**：`logic` 85、`fs-contract` 102、`fs-concurrency` 53、`reliability` 153（全部用显式 fake provider） | ✅ 全部通过 |
+| L3 | 真实 DSH 装配：`_test/dsh-integration.mjs`（独立 profile + `plugin add` + 真实进程 + 开关三连测） | ✅ `PASS=13 FAIL=0 SKIP=2` |
+| L4 | 真实模型驱动 + 你在 GUI 里实际点 | ⏳ 未运行：独立测试 profile 无 LLM 凭据；GUI 待安装 |
+
+L3 的 2 条 SKIP 是「真实模型驱动 `align_deliver` 调用」与「交付后原生 edit 放行（真实模型）」，原因是 `MISSING_CREDENTIAL: llm-deepseek`。脚本把 SKIP 单独计数，不混进 PASS。
+
+L3 的 13 条 PASS 里有 3 条是**在真实 DSH 进程里验开关**（同一个 profile 只改 `config:` 再跑两次）：`enabled: false` 时不注册工具、非法配置被逐条记录、非法 `toolName` 回退后仍注册 `align_deliver`。所以「配置 → 行为」这条链不只是离线单测里成立。
+
+L2 的 44 条新增断言集中在 `reliability.test.mjs` 的 B-9 组，覆盖：配置归一化（未知键/类型/越界/保留名）、关闭备份时卡片不谎称已备份、返工卡被关闭时不再假装"用户选择保留现状"、写入已提交后立刻取消不崩、相对路径在 cwd 解析失败时拒绝写入、空文件 append 记成 append、`maxTrackedFiles` 上限、`processPath` 抛错退回 `displayPath`。
+
+**关于探针自身的一个缺陷（已修）**：`compat-probe.mjs` 原来用 `16 + JSON 长度` 当数据区起点，而 asar 的正确起点是 `8 + head[4..7]`，二者差一个对齐填充 → 每次读源码都**向前错 3 字节**，导致 C2/C5 假失败（DSH 升级到 0.2.3-alpha.2 后暴露）。现在 C0 会用 asar 自带的 SHA256 `integrity` 逐条反证读取口径，哈希对不上就直接判 C0 失败——探针不能再悄悄读错地方。
+
+> **跑 L3 时注意**：`dsh --profile <同一个名字> --from-default-profile ...` 会替换同名 profile，而该 profile 若装过本地 `link:` 包，替换过程会沿着 link 删进源目录（本机实测把 `align-mode/` 清空过）。所以每次用新的随机 profile 名。`dsh-integration.mjs` 已内置闸门，检测到 `link:` 依赖就以退出码 3 拒绝重建。细节见 `_test/VALIDATION.md` §8.1。
+
+四类证据（源码线索 / fake provider 离线 / 真实 DSH 装配 / 真实模型）在 `_test/VALIDATION.md` 分列，不用测试条数替代证明。
 
 ## 10. 局限性
 
@@ -200,11 +260,29 @@ node align-mode/_test/compat-probe.mjs
 
 ### 尚未对齐的拓展性差距（诚实记录）
 - 官方 `write` 走 `ctx.fs`：`resolve` → `fs/write-intent` 瀑布 → `writeText(target, content, intent, signal, policy)`，因此能参与文件系统策略、沙箱与观察策略。
-- 本插件直接用 `node:fs`，**不触发这些扩展点**。要补齐需要 `sessionResolveOptions` 与 `sandbox.resolvePolicy` —— 这两个 helper 是 `dsh-tool-fs` 的内部实现，第三方插件无法直接复用。这是"第三方工具拓展性天然弱于官方工具"的**具体证据**，已列为后续项。
-- 官方工具还有 `presentCall()` / `presentResult()`，内置 Web 客户端不消费；要拿到原生级渲染需注册 `tool.call.toolview` 客户端插件。
+- **本插件现在走同一条路径**：`ctx.workingDirectory.ensure` 拿 cwd、`ctx.fs.resolve` 拿 target、`ctx.waterfall('fs/write-intent')` 拿 intent、`ctx.sandboxPolicy.resolve({session})` 拿逐调用策略、`ctx.fs.writeText(target, next, intent, signal, policy)` 提交。旧的 `node:fs` 写入路径已删除，`node:fs` 现在只用于可选的调试日志。
+- 剩下的是渲染层：官方工具还有 `presentCall()` / `presentResult()`，内置 Web 客户端不消费；要拿到原生级渲染需注册 `tool.call.toolview` 客户端插件（不在本轮范围）。
+- 仍未承诺的是**跨实例/跨编辑器互斥**：`withLock` 只在本 apply 实例内串行，见 §12.5。
 
 ### 版本脆弱性
-- 依赖的 8 条契约是从**编译产物**读出的实现细节；上游重构可能改变措辞或结构 → 用 §7.2 的探针把关。
+- 依赖的 16 条契约是从**编译产物**读出的实现细节；上游重构可能改变措辞或结构 → 用 §7.2 的探针把关。
+
+## 11. 文件清单
+
+| 文件 | 作用 |
+|---|---|
+| `plugin.mjs` | 插件本体（工具 + 场景段落），只依赖 `node:` 内置模块 |
+| `cordis.patch.yml` | 装配层 |
+| `package.json` | bundle 清单（`dsh.bundle.patch`） |
+| `_test/logic.test.mjs` | 离线单测 85 项（工具契约、文案、分支） |
+| `_test/fs-contract.test.mjs` | A0：服务注入作用域、路径解析、逐调用策略、读语义、intent、观测、错误映射、取消、Windows 中文路径（102 项） |
+| `_test/fs-concurrency.test.mjs` | B0/B：条件写入强度、并发范围、快照、等待期修改、备份、隔离（53 项） |
+| `_test/reliability.test.mjs` | B：自由输入、三种失败、备份/观测失败、取消、增量基线、误点检测、**配置开关归一化（153 项）** |
+| `_test/fake-provider.mjs` | 显式 fake provider / policy / answerer（离线测试用，不冒充真实后端） |
+| `_test/compat-probe.mjs` | 升级回归探针（16 条契约，支持 `--asar`） |
+| `_test/dsh-integration.mjs` | 真实 DSH 装配验证（独立 profile + `plugin add` + 真实进程 + 配置开关三连测） |
+| `_test/VALIDATION.md` | 验收记录：环境、命令、四类证据、未测项、保护范围 |
+| `ROADMAP.md` | 开发路线图 |
 
 ## 12. 与原生工具的兼容（实测 A/B 对照）
 
@@ -218,12 +296,15 @@ node align-mode/_test/compat-probe.mjs
 
 | 环节 | 做法 |
 |---|---|
-| 后端 | 通过 `ctx.inject(['fs'])` 解析真实后端（**直接 `ctx.get('fs')` 取不到**，见 §12.2） |
-| 读取 | `resolve` → `stat` → `readText`，拿到内容与版本 |
-| 写入 | 先取 `fs/write-intent` 结果，再 `writeText(target, content, intent, signal)` —— 与官方同一条路径 |
-| **关键一步** | 写入后**补发 `fs/observed`**（带新版本），让策略层知道这个文件已被观测 |
-| 错误翻译 | `FS_NOT_OBSERVED` / `FS_STALE_VERSION` / `FS_NOT_FOUND` 都翻成明确的下一步指令 |
-| 降级 | 没有 `ctx.fs`（如 headless 无后端、或测试环境）时回落 `node:fs` |
+| 后端 | 通过 `ctx.inject(['fs'])` 解析真实后端（**直接 `ctx.get('fs')` 取不到**，见 §12.2）；`workingDirectory`、`sandboxPolicy` 各自独立注入 |
+| 路径 | `ctx.workingDirectory.ensure(exec.agent, exec.signal)` 拿当前 cwd → `ctx.fs.resolve(path, { cwd, signal })` 拿 `{targetKey, displayPath}`；展示一律用 `ctx.fs.processPath(target)`，**不自造 targetKey** |
+| 读取 | `stat` → `readText`。`stat` 返回 `undefined` 才算"不存在"；`stat`/`readText` 抛错一律上抛，**不把读失败当成文件不存在** |
+| 策略 | 每次调用现算 `ctx.sandboxPolicy.resolve({ session: exec.agent.session })`，作为 `writeText` 的第五参 |
+| 写入 | 先取 `fs/write-intent` 结果（异常**不吞**），再 `writeText(target, content, intent, signal, policy)` —— 与官方同一条路径 |
+| **关键一步** | 写入后**补发 `fs/observed`**，版本用**写入返回的 `outcome.version`**，不再重新 stat |
+| 备份 | 返工备份走同一个 provider、同一份策略、同一个 signal，并以 `{kind:'createIfAbsent'}` 创建；创建不了就报告"备份不可用"并**停下，不覆盖原文件** |
+| 错误翻译 | `FS_NOT_OBSERVED` / `FS_STALE_VERSION` / `FS_NOT_FOUND` / `FS_NOT_REGULAR_FILE` / `FS_NOT_TEXT` / `FS_SANDBOX_DENIED` / `FS_ABORTED` / `FS_IO_ERROR` 各自翻成明确的下一步指令，保留原 `code` 与 `cause` |
+| 降级 | **没有降级路径**。resolve 失败、权限拒绝或版本冲突后一律不回退 `node:fs` —— 旧版的 host 回落已删除 |
 
 ### 12.2 一个必须记住的坑
 
@@ -258,17 +339,18 @@ cordis 的服务必须通过 `inject` 或注入作用域解析。我最初用 `c
 | 项 | 状态 |
 |---|---|
 | 写入参与读后写策略 / 版本校验 / 写入意图瀑布 | ✅ 已接入 |
-| 写入遵守沙箱策略 | ⚠️ **部分**：`dsh-fs-sandbox` 的 `writeText` 内部会做 `checkedTarget` 校验，但官方的 `sandbox.resolvePolicy('write', args, exec)` 是 `dsh-tool-fs` 的内部 helper，第三方拿不到 → 可能缺少逐调用策略与升级审批 |
+| 写入遵守沙箱策略 | ✅ 已接入：每次调用用 `ctx.sandboxPolicy.resolve({session})` 现算策略，并作为第五参交给后端；`read-only` 会在后端被拒（`FS_SANDBOX_DENIED`），插件不绕过、不改默认权限 |
 | 原生卡片渲染（`tool.call.toolview`） | ❌ 未做，需写客户端插件 |
 | `presentCall`/`presentResult` | ⚠️ 已提供 `presentationMeta`（与官方 write 同款），但内置 Web 客户端不消费 |
 
-## 11. 文件清单
+### 12.5 并发保护的真实范围（不要高估）
 
-| 文件 | 作用 |
-|---|---|
-| `plugin.mjs` | 插件本体（工具 + 场景段落），只依赖 `node:` 内置模块 |
-| `cordis.patch.yml` | 装配层 |
-| `package.json` | bundle 清单（`dsh.bundle.patch`） |
-| `_test/logic.test.mjs` | 离线单测 52 项 |
-| `_test/compat-probe.mjs` | 升级回归探针（8 条契约） |
-| `ROADMAP.md` | 开发路线图 |
+| 场景 | 是否受保护 | 依据 |
+|---|---|---|
+| 同一 apply 实例、同一 target 的"读→核验→写" | ✅ 串行 | 插件内 `withTargetLock`（按 `targetKey` 的 FIFO 链） |
+| 同一 apply 实例内等待人类回答的期间 | ✅ 不持锁 | 卡片等待在临界区**之外**，回答后重新进临界区**重读核验** |
+| 同进程不同 apply 实例（各自一份锁） | ⚠️ 只有后端条件写入保护 | 各自锁不共享；靠 `replaceIfVersion` / `createIfAbsent` 拦下过期版本 |
+| 不同进程 / 外部编辑器 | ⚠️ 只有后端条件写入保护 | 同上；**不承诺互斥** |
+| 版本检查与发布之间（`rename` 语义的窗口） | ⚠️ 存在竞争窗口 | 版本比较在发布前，发布本身是 rename；此窗口内的外部写入会被覆盖。`createIfAbsent` 例外 —— 它走 `link()` no-replace，是真原子条件创建 |
+
+`fs-concurrency.test.mjs` 的 B0-4 专门注入"发布前一刻的外部写入"，断言**这个窗口确实存在**（写入成功且外部内容被覆盖），而不是假装它不存在。B0-5 则证明 `createIfAbsent` 在同样位置能挡住外部抢先创建。

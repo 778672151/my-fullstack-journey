@@ -1,6 +1,6 @@
 {
   "name": "@dsh-external/align-mode",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": false,
   "description": "交付对齐模式：AI 逐块交付并当场对齐，你可直接改文件，AI 重读后继续；方向错了可安全返工。",
   "type": "module",
@@ -10,7 +10,8 @@
     "cordis.patch.yml",
     "README.md",
     "ROADMAP.md",
-    "LICENSE"
+    "LICENSE",
+    "_test"
   ],
   "engines": {
     "node": ">=20",

@@ -1,0 +1,55 @@
+{
+  "format": 1,
+  "title": {
+    "zh": "对齐模式插件",
+    "en": "Align Mode Plugins"
+  },
+  "description": {
+    "zh": "AI 与人类实时对齐的交付工具",
+    "en": "Deliver-and-align plugins for DSH"
+  },
+  "metadata": {
+    "categories": {},
+    "labels": {},
+    "sortKeys": {}
+  },
+  "plugins": [
+    {
+      "name": "@dsh-external/align-mode",
+      "title": {
+        "zh": "交付对齐模式",
+        "en": "Align Mode"
+      },
+      "description": {
+        "zh": "AI 逐块交付并当场对齐：内容直接落盘，你可直接改文件，AI 重读后继续；方向错了可备份并安全返工。",
+        "en": "Deliver one block at a time and align immediately: content lands on disk, you edit the file directly, the AI re-reads and continues; a wrong direction can be rewound with a backup."
+      },
+      "author": "align-mode",
+      "metadata": {
+        "keywords": [
+          "alignment",
+          "review",
+          "workflow",
+          "collaboration"
+        ],
+        "labels": [],
+        "sortKeys": {}
+      },
+      "versions": [
+        {
+          "version": "0.1.0",
+          "publishTimestamp": 1793349793,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/PLACEHOLDER_OWNER/PLACEHOLDER_REPO",
+            "commit": "PLACEHOLDER__40_HEX_COMMIT_SHA__000000000",
+            "path": "align-mode"
+          },
+          "engines": {
+            "dsh": ">=0.2.1-rc.3"
+          }
+        }
+      ]
+    }
+  ]
+}
