@@ -26,7 +26,7 @@
 | 描述对齐官方风格 | ✅ | 一句话描述 + 参数级细节 + 结构化 output + (Recommended) 约定 |
 | ctx.fs 拓展性 | ✅ **已完成** | `resolve` / `workingDirectory.ensure` / `sandboxPolicy.resolve` / `fs/write-intent` / `writeText(…, policy)` / `processPath` 全部接入，旧 `node:fs` 写入路径已删 |
 | 插件市场上架 | ⏳ 调查中 | 已派调查员 |
-| **桌面 profile 实际生效** | ⏳ **待你决定装法** | 你正在跑的 `@dsh-external/align-mode` 来自 GitHub（`778672151/my-fullstack-journey#path:/align-mode`），本地副本 30860 字节、2026-10-30，**不含本目录的任何修复**；要么推 GitHub 再重装，要么改成本地目录安装 |
+| **桌面 profile 实际生效** | ✅ **已重装，重启后加载** | 已把本目录推到 `778672151/my-fullstack-journey@afa854d`，再 `plugin remove` + `add` 重装。profile 里现在是 `version 0.2.0`、`plugin.mjs` 60115 字节、`sha256 FD3DBE54DB4D75FB`，与本目录**逐字节一致**；用这份**已安装副本**跑真实装配验证 `PASS=13 FAIL=0 SKIP=2`。当前 GUI 进程是重装前启动的，**重启 DSH 后新代码才加载**（desktop profile 由 Electron 独占，CLI 无法 dump 它的装配树） |
 | 真实模型驱动验收 | ⏳ 未运行 | 独立测试 profile 缺 LLM 凭据（`MISSING_CREDENTIAL`），脚本记为 SKIP 而非通过 |
 
 ## 0.2 第一轮可靠性修复做了什么（2026-11-05）

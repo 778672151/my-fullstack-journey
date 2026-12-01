@@ -57,21 +57,28 @@
 
 现在的 C0 会拿 asar 自带的 `integrity.hash` 逐条反证（12 条样本必须全命中），哈希对不上就直接判 C0 失败并提示"先修探针再信其它结论"。这样"读错地方"不会再被当成"契约破裂"。
 
-### 0.5.5 一个必须说清的事实：你正在跑的不是这个目录里的代码
+### 0.5.5 一个必须说清的事实：你当时跑的不是这个目录里的代码（已处理）
 
-桌面 profile 里装的是：
+审查开始时，桌面 profile 里装的是：
 
 ```
 "@dsh-external/align-mode": "github:778672151/my-fullstack-journey#path:/align-mode"
 ```
 
-实际落地的那份 `plugin.mjs` 是 **30860 字节 / 2026-10-30 17:57** 的构建，`version 0.1.0`，里面**没有 `normalizeConfig`**，也没有 2026-11-05 那一轮的任何修复。换句话说：
+实际落地的那份 `plugin.mjs` 是 **30860 字节 / 2026-10-30 17:57** 的构建，`version 0.1.0`，里面**没有 `normalizeConfig`**，也没有 2026-11-05 那一轮的任何修复。所以此前使用中遇到的 bug，大概率来自那份 10-30 的旧构建，而不是本目录 60115 字节的版本——在这里跑测试并不会让它生效。
 
-- 你使用中遇到的 bug，大概率来自这份 10-30 的旧构建；
-- 本目录 60115 字节的版本**不会**因为你在这里跑测试就生效；
-- 要真正生效，必须二选一：① 推到 `778672151/my-fullstack-journey` 的 `align-mode/` 再 `dsh plugin` 重装；② 把桌面 profile 的依赖改成指向本地目录。
+**这件事已经处理完毕**，走的是方案①（推送后重装）：
 
-这件事本身不在自动化断言范围内（脚本不去改你的真实 profile），所以在这里如实记录为**待你决定的装法**，而不是"已生效"。
+| 步骤 | 结果（实测） |
+|---|---|
+| 推送 | Git Data API 提交 **`afa854d965005b429c7c2d924a702bac3f31d504`** 到 `778672151/my-fullstack-journey` 的 `main`；未列出的远端文件由 `base_tree` 保留，事后回读 `18/18` 个 blob 与本地一致，`LICENSE` / `.gitignore` / 根 `README.md` 三个远端独有文件仍在（分支共 21 个 blob） |
+| 重装 | `dsh plugin --profile desktop remove` → `add`；pnpm 从 `codeload.github.com/.../tar.gz/afa854d…` 取包，落地 `@dsh-external/align-mode 0.2.0` |
+| 制品同一性 | 安装后 `plugin.mjs` **60115 字节**、`sha256 FD3DBE54DB4D75FB`，与本目录**逐字节一致**；`package.json` 1029 字节 / `FBCC0E6B78042CD1` / `version 0.2.0`，本地、暂存、已安装三份同 sha |
+| 新构建可注册 | 用**这份已安装副本**作 `--pkg-dir` 跑真实装配验证（profile `align-verify-a191ca881b`）：`PASS=13 FAIL=0 SKIP=2`，日志含 `effective config` 11 个键与 `service ready: fs / sandboxPolicy / workingDirectory` |
+| 生效时点 | 当前 GUI 进程在重装前启动，**重启 DSH 后新代码才加载**。desktop profile 由 Electron 独占，CLI 对它的 `--dump-config` 直接返回 `profile "desktop" is managed exclusively by the Electron application`，所以这一层只能靠制品同一性 + 同字节副本的装配证据，不能出示 desktop 自己的装配树 |
+| 回退点 | 旧构建备份在 `_backups/desktop-before-reinstall-20261201-130646/`（profile `package.json` + 完整旧包目录） |
+
+临时验证 profile（`align-check-final-3oe48e`、`align-verify-a191ca881b`）已按「先 `plugin remove`、核验 `align-mode/` 仍 14 个文件、再删目录」的顺序清理，源目录未被波及。
 
 
 ---
